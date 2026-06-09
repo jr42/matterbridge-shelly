@@ -42,6 +42,15 @@
       "uniqueItems": true,
       "selectFrom": "serial"
     },
+    "splitDevices": {
+      "description": "The devices in the list will be split: each switch, light or cover component is exposed as its own independent Matter bridged device, named after the component's configured channel name. Useful for multi-channel devices (e.g. 2PM/4PM) so each channel gets its own name on the controller. Use the device id (e.g. shellyplus2pm-5443B23D81F8).",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true,
+      "selectFrom": "serial"
+    },
     "inputContactList": {
       "description": "The devices in the list will expose the Input component as a contact sensor.",
       "type": "array",

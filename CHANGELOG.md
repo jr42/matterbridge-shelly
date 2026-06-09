@@ -30,6 +30,14 @@ If you like this project and find it useful, please consider giving it a star on
 
 You can also sponsor Tamer here https://buymeacoffee.com/6sjde6vkzl for his invaluable contribution to this project.
 
+## [2.6.0-split.0] - 2026-09-12
+
+Fork of upstream 2.6.0 carrying the `splitDevices` option. Rebased from 2.4.1.
+
+### Added
+
+- [splitDevices]: New config option to split a composed device: each switch, light or cover component of a listed device is exposed as its own independent Matter bridged device, named after the component's configured channel name (e.g. `switch:0.name`). Multi-channel devices (2PM, 4PM, ...) get one named, independently controllable device per channel on the controller side, instead of a single composed device whose sub-endpoints cannot carry a node label per the Matter bridged-device model. See [#170](https://github.com/Luligu/matterbridge-shelly/issues/170).
+
 ## [2.6.0] - 2026-08-29
 
 ### Added
@@ -105,6 +113,8 @@ You can also sponsor Tamer here https://buymeacoffee.com/6sjde6vkzl for his inva
 - [package]: Update dependencies.
 - [package]: Upgrade package.
 - [mdns]: Bump MdnsScanner v.1.4.0.
+
+### Added
 
 <a href="https://www.buymeacoffee.com/luligugithub"><img src="https://matterbridge.io/assets/bmc-button.svg" alt="Buy me a coffee" width="80"></a>
 

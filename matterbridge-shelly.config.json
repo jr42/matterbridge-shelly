@@ -5,6 +5,7 @@
   "password": "",
   "switchList": [],
   "lightList": [],
+  "splitDevices": [],
   "inputContactList": [],
   "inputMomentaryList": [],
   "inputLatchingList": [],

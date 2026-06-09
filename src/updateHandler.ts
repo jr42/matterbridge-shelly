@@ -72,6 +72,8 @@ export function shellyUpdateHandler(
 ): void {
   let endpoint: MatterbridgeEndpoint | undefined;
   if (endpointName === 'PowerSource') endpoint = matterbridgeDevice;
+  // A split component is its own bridged device: its clusters live on the passed endpoint itself, not on a child.
+  if (endpointName === 'self') endpoint = matterbridgeDevice;
   endpoint ??= matterbridgeDevice.getChildEndpointById(endpointName ?? component);
   endpoint ??= matterbridgeDevice.getChildEndpointById(component.replace(':', ''));
   if (!endpoint) {
