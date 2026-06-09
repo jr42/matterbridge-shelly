@@ -3,7 +3,7 @@
  * @file src\platform.ts
  * @author Luca Liguori
  * @created 2024-05-01
- * @version 2.0.4
+ * @version 2.1.0
  * @license Apache-2.0
  *
  * Copyright 2024, 2025, 2026 Luca Liguori.
@@ -145,6 +145,8 @@ export class ShellyPlatform extends MatterbridgeDynamicPlatform {
   public gatewayDevices = new Map<ShellyDeviceId, ShellyDeviceId>();
   public bridgedDevices = new Map<ShellyDeviceId, MatterbridgeEndpoint>();
   public bluBridgedDevices = new Map<string, MatterbridgeEndpoint>();
+  // Components split out as their own bridged device, keyed by `${deviceId}:${componentKey}` (see splitDevices config).
+  public splitBridgedDevices = new Map<string, MatterbridgeEndpoint>();
 
   // NodeStorageManager
   private nodeStorageManager?: NodeStorageManager;
@@ -782,11 +784,15 @@ export class ShellyPlatform extends MatterbridgeDynamicPlatform {
           const tagList = this.addTagList(component);
           if (tagList)
             this.log.debug(`***Shelly device ${idn}${device.name}${rs}${nf} id ${hk}${device.id}${nf} host ${zb}${device.host}${nf} added tagList: ${debugStringify(tagList)}`);
-          const child = mbDevice.addChildDeviceType(
+          const split = this.isSplitDevice(device.id);
+          const child = this.addComponentEndpoint(
+            mbDevice,
+            device,
+            component,
             key,
             this.hasElectricalMeasurements(device, component) && this.validateEntity(device.id, 'PowerMeter') ? [deviceType, electricalSensor] : [deviceType],
-            tagList ? { tagList } : undefined,
-            config.debug as boolean,
+            tagList,
+            split,
           );
           child.log.logName = `${device.name} ${key}`;
           child.createDefaultIdentifyClusterServer();
@@ -868,7 +874,7 @@ export class ShellyPlatform extends MatterbridgeDynamicPlatform {
 
           // Add event handler from Shelly
           component.on('update', (component: string, property: string, value: ShellyDataType) => {
-            shellyUpdateHandler(this, mbDevice, device, component, property, value);
+            shellyUpdateHandler(this, split ? child : mbDevice, device, component, property, value, split ? 'self' : undefined);
           });
         } else if (isSwitchComponent(component) && device.profile !== 'cover') {
           let deviceType = onOffOutlet;
@@ -876,11 +882,15 @@ export class ShellyPlatform extends MatterbridgeDynamicPlatform {
           if (config.lightList && (config.lightList as string[]).includes(device.id)) deviceType = onOffLight;
 
           const tagList = this.addTagList(component);
-          const child = mbDevice.addChildDeviceType(
+          const split = this.isSplitDevice(device.id);
+          const child = this.addComponentEndpoint(
+            mbDevice,
+            device,
+            component,
             key,
             this.hasElectricalMeasurements(device, component) && this.validateEntity(device.id, 'PowerMeter') ? [deviceType, electricalSensor] : [deviceType],
-            tagList ? { tagList } : undefined,
-            config.debug,
+            tagList,
+            split,
           );
           child.log.logName = `${device.name} ${key}`;
           child.createDefaultIdentifyClusterServer();
@@ -906,15 +916,19 @@ export class ShellyPlatform extends MatterbridgeDynamicPlatform {
 
           // Add event handler
           component.on('update', (component: string, property: string, value: ShellyDataType) => {
-            shellyUpdateHandler(this, mbDevice, device, component, property, value);
+            shellyUpdateHandler(this, split ? child : mbDevice, device, component, property, value, split ? 'self' : undefined);
           });
         } else if (isCoverComponent(component) && device.profile !== 'switch') {
           const tagList = this.addTagList(component);
-          const child = mbDevice.addChildDeviceType(
+          const split = this.isSplitDevice(device.id);
+          const child = this.addComponentEndpoint(
+            mbDevice,
+            device,
+            component,
             key,
             this.hasElectricalMeasurements(device, component) && this.validateEntity(device.id, 'PowerMeter') ? [coverDevice, electricalSensor] : [coverDevice],
-            tagList ? { tagList } : undefined,
-            config.debug as boolean,
+            tagList,
+            split,
           );
           child.log.logName = `${device.name} ${key}`;
           child.createDefaultIdentifyClusterServer();
@@ -949,7 +963,7 @@ export class ShellyPlatform extends MatterbridgeDynamicPlatform {
           });
           // Add event handler
           component.on('update', (component: string, property: string, value: ShellyDataType) => {
-            shellyUpdateHandler(this, mbDevice, device, component, property, value);
+            shellyUpdateHandler(this, split ? child : mbDevice, device, component, property, value, split ? 'self' : undefined);
           });
         } else if (component.name === 'PowerMeter') {
           const pmComponent = device.getComponent(key);
@@ -1443,25 +1457,38 @@ export class ShellyPlatform extends MatterbridgeDynamicPlatform {
 
       // Register with Matterbridge
       try {
-        // Register the device with Matterbridge
-        await this.registerDevice(mbDevice);
+        // Register the split component devices (each exposed with its own channel name) and the composed device.
+        // Collect every registered endpoint of this Shelly so reachability is mirrored to all of them.
+        const registeredEndpoints: MatterbridgeEndpoint[] = [];
+        for (const [splitKey, splitEndpoint] of this.splitBridgedDevices) {
+          if (!splitKey.startsWith(`${device.id}:`)) continue;
+          await this.registerDevice(splitEndpoint);
+          registeredEndpoints.push(splitEndpoint);
+        }
 
-        // Save the MatterbridgeDevice in the bridgedDevices map
-        this.bridgedDevices.set(device.id, mbDevice);
+        // Register the composed device, skipping it only for a split device whose every component was split
+        // out (the composed shell then carries no function). Non-split devices always register, unchanged.
+        if (!this.isSplitDevice(device.id) || mbDevice.getChildEndpoints().length > 0) {
+          await this.registerDevice(mbDevice);
+          this.bridgedDevices.set(device.id, mbDevice);
+          registeredEndpoints.push(mbDevice);
+        }
 
-        // Add online/offline event handlers
+        // Add online/offline event handlers updating every registered endpoint of the device
         device.on('online', () => {
           mbDevice.log.notice(`Device ${hk}${device.id}${nt} host ${zb}${device.host}${nt} is online`);
-          if (mbDevice.maybeNumber) {
-            mbDevice.setAttribute('BridgedDeviceBasicInformation', 'reachable', true, mbDevice.log);
-            mbDevice.triggerEvent(BridgedDeviceBasicInformation.id, 'reachableChanged', { reachableNewValue: true }, mbDevice.log);
+          for (const endpoint of registeredEndpoints) {
+            if (!endpoint.maybeNumber) continue;
+            endpoint.setAttribute('BridgedDeviceBasicInformation', 'reachable', true, endpoint.log);
+            endpoint.triggerEvent(BridgedDeviceBasicInformation.id, 'reachableChanged', { reachableNewValue: true }, endpoint.log);
           }
         });
         device.on('offline', () => {
           mbDevice.log.warn(`Device ${hk}${device.id}${wr} host ${zb}${device.host}${wr} is offline`);
-          if (mbDevice.maybeNumber) {
-            mbDevice.setAttribute('BridgedDeviceBasicInformation', 'reachable', false, mbDevice.log);
-            mbDevice.triggerEvent(BridgedDeviceBasicInformation.id, 'reachableChanged', { reachableNewValue: false }, mbDevice.log);
+          for (const endpoint of registeredEndpoints) {
+            if (!endpoint.maybeNumber) continue;
+            endpoint.setAttribute('BridgedDeviceBasicInformation', 'reachable', false, endpoint.log);
+            endpoint.triggerEvent(BridgedDeviceBasicInformation.id, 'reachableChanged', { reachableNewValue: false }, endpoint.log);
           }
         });
       } catch (error) {
@@ -1740,6 +1767,20 @@ export class ShellyPlatform extends MatterbridgeDynamicPlatform {
         });
       }
     }
+
+    // Configure the split component devices by replaying their current component state onto their own endpoint
+    for (const [splitKey, endpoint] of this.splitBridgedDevices) {
+      const separator = splitKey.indexOf(':');
+      const serial = splitKey.slice(0, separator);
+      const componentKey = splitKey.slice(separator + 1);
+      const shellyDevice = this.shelly.getDevice(serial);
+      const component = shellyDevice?.getComponent(componentKey);
+      if (!shellyDevice || !component) continue;
+      this.log.info(`Configuring split device ${dn}${endpoint.deviceName}${nf} component ${hk}${componentKey}${nf}`);
+      for (const property of component.properties) {
+        shellyUpdateHandler(this, endpoint, shellyDevice, componentKey, property.key, property.value, 'self');
+      }
+    }
   }
 
   override async onShutdown(reason?: string) {
@@ -1764,6 +1805,7 @@ export class ShellyPlatform extends MatterbridgeDynamicPlatform {
     this.changedDevices.clear();
     this.gatewayDevices.clear();
     this.bridgedDevices.clear();
+    this.splitBridgedDevices.clear();
     this.bluBridgedDevices.clear();
 
     if (this.config.unregisterOnShutdown === true) await this.unregisterAllDevices();
@@ -1832,6 +1874,85 @@ export class ShellyPlatform extends MatterbridgeDynamicPlatform {
       this.log.info(`Scanning the network for Shelly devices`);
       this.shelly.mdnsScanner.sendQuery();
     }
+  }
+
+  /**
+   * Get the user-configured channel name of a Shelly component.
+   *
+   * The name is the label set in the Shelly device web UI for that channel (e.g. `switch:0.name`),
+   * exposed by the device as the component `name` property. This mirrors, at the component level,
+   * how the composed device already uses the Shelly device name.
+   *
+   * Edge cases:
+   *  - name property absent or unset (null/empty) -> undefined
+   *
+   * @param {ShellyComponent} component The Shelly component (switch, light or cover).
+   * @returns {string | undefined} The configured channel name, or undefined when not set.
+   */
+  private getComponentName(component: ShellyComponent): string | undefined {
+    const name = component.hasProperty('name') ? component.getValue('name') : undefined;
+    return isValidString(name, 1) ? name : undefined;
+  }
+
+  /**
+   * Tell whether a device must expose each of its components as an independent bridged device.
+   *
+   * @param {string} deviceId The Shelly device id (e.g. `shellyplus2pm-441793A79E2C`).
+   * @returns {boolean} True when the device id is listed in the `splitDevices` config option.
+   */
+  private isSplitDevice(deviceId: string): boolean {
+    return isValidArray(this.config.splitDevices) && (this.config.splitDevices as string[]).includes(deviceId);
+  }
+
+  /**
+   * Create the Matter endpoint that carries a component's clusters and command handlers.
+   *
+   * By default the component is added as a child endpoint of the composed `mbDevice`. When the device
+   * is listed in `splitDevices`, the component is instead exposed as its own bridged device whose node
+   * label is the component's configured channel name (falling back to `<device name> <component key>`).
+   * Splitting makes each channel an independently named device on the controller side, which composed
+   * sub-endpoints cannot be: in the Matter bridged-device model only the bridged node carries a
+   * BridgedDeviceBasicInformation node label.
+   *
+   * @param {MatterbridgeEndpoint} mbDevice The composed device the component belongs to.
+   * @param {ShellyDevice} device The Shelly device that owns the component.
+   * @param {ShellyComponent} component The Shelly component (switch, light or cover).
+   * @param {string} key The component key (e.g. `switch:0`).
+   * @param {AtLeastOne<DeviceTypeDefinition>} deviceTypes The Matter device type(s) for the component.
+   * @param {Semtag[] | undefined} tagList The semantic tags for composed-device disambiguation (unused when split).
+   * @param {boolean} split Whether to expose the component as its own bridged device.
+   * @returns {MatterbridgeEndpoint} The endpoint to attach clusters and command handlers to.
+   */
+  private addComponentEndpoint(
+    mbDevice: MatterbridgeEndpoint,
+    device: ShellyDevice,
+    component: ShellyComponent,
+    key: string,
+    deviceTypes: AtLeastOne<DeviceTypeDefinition>,
+    tagList: Semtag[] | undefined,
+    split: boolean,
+  ): MatterbridgeEndpoint {
+    if (!split) {
+      return mbDevice.addChildDeviceType(key, deviceTypes, tagList ? { tagList } : undefined, this.config.debug as boolean);
+    }
+    const name = this.getComponentName(component) ?? `${device.name} ${key}`;
+    const splitDeviceTypes: AtLeastOne<DeviceTypeDefinition> = [bridgedNode];
+    for (const deviceType of deviceTypes) splitDeviceTypes.push(deviceType);
+    const endpoint = new MatterbridgeEndpoint(splitDeviceTypes, { id: `${device.id}-${key}` }, this.config.debug as boolean);
+    endpoint.configUrl = `http://${device.host}`;
+    endpoint.log.logName = name;
+    endpoint.createDefaultBridgedDeviceBasicInformationClusterServer(
+      name,
+      `${device.id}-${component.id}` + (this.postfix ? '-' + this.postfix : ''),
+      0xfff1,
+      'Shelly',
+      device.model,
+      1,
+      device.firmware,
+    );
+    this.splitBridgedDevices.set(`${device.id}:${key}`, endpoint);
+    this.log.info(`Splitting component ${hk}${key}${nf} of device ${dn}${device.name}${nf} into bridged device ${CYAN}${name}${nf}`);
+    return endpoint;
   }
 
   private addTagList(component: ShellyComponent): Semtag[] | undefined {

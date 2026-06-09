@@ -3,7 +3,7 @@
  * @file src\platformUpdateHandler.ts
  * @author Luca Liguori
  * @created 2024-12-03
- * @version 1.0.0
+ * @version 1.0.1
  * @license Apache-2.0
  *
  * Copyright 2024, 2025, 2026 Luca Liguori.
@@ -69,6 +69,8 @@ export function shellyUpdateHandler(
 ): void {
   let endpoint: MatterbridgeEndpoint | undefined;
   if (endpointName === 'PowerSource') endpoint = matterbridgeDevice;
+  // A split component is its own bridged device: its clusters live on the passed endpoint itself, not on a child.
+  if (endpointName === 'self') endpoint = matterbridgeDevice;
   if (!endpoint) endpoint = matterbridgeDevice.getChildEndpointById(endpointName ?? component);
   if (!endpoint) endpoint = matterbridgeDevice.getChildEndpointById(component.replace(':', ''));
   if (!endpoint) {
